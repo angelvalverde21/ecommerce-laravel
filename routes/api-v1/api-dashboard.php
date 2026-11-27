@@ -82,6 +82,7 @@ Route::prefix('v1/{store}/dashboard')->middleware('api')->middleware(['auth:api'
         Route::post('{collection_id}/inventory/send', [\App\Http\Controllers\Api\Dashboard\CollectionShopifyInventoryController::class, 'send'])->whereNumber('collection_id');
         Route::put('{collection_id}/processes/{process_id}', [$collections, 'updateProcess'])->whereNumber(['collection_id', 'process_id']);
         Route::delete('{collection_id}/processes/{process_id}', [$collections, 'detach'])->whereNumber(['collection_id', 'process_id']);
+        Route::get('{collection_id}/sales-report', [$collections, 'salesReport'])->whereNumber('collection_id');
         Route::post('{collection_id}/sales', [$collections, 'sale'])->whereNumber('collection_id');
         Route::delete('{collection_id}/sales/{sale_id}', [$collections, 'removeSale'])->whereNumber(['collection_id', 'sale_id']);
         Route::post('{collection_id}/sales/{sale_id}/receipts', [$collections, 'receipt'])->whereNumber(['collection_id', 'sale_id']);

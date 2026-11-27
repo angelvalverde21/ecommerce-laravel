@@ -867,4 +867,16 @@ class CollectionsWorkspaceTest extends TestCase
         $this->assertNull($overview['remaining_recovery']);
         $this->assertEquals(100, $overview['total_spent']);
     }
+    public function test_sales_report_uses_collection_start_filters_and_store_authorization(): void
+    {
+        Route::get('/collection-report-test/{s}/{id}', fn (Request $r, $s, $id) => app(CollectionDashboardController::class)->salesReport(Store::findOrFail($s), $r, $id, app(\App\Services\Collections\CollectionSalesReport::class)));
+        [$collection] = $this->project(); $source = $this->source(); $this->attach($collection, $collection, $source);
+        Collection::findOrFail($collection)->update(['starts_on' => '2026-11-16']);
+        $old = $this->order(); DB::table('orders')->where('id', $old->id)->update(['created_at' => '2026-11-16 02:00:00']);
+        $new = $this->order(2); DB::table('orders')->where('id', $new->id)->update(['created_at' => '2026-11-16 06:00:00']);
+        $this->getJson('/collection-report-test/1/'.$collection)->assertOk()->assertJsonPath('data.summary.orders_count', 1)->assertJsonPath('data.summary.total_sales', 50)->assertJsonPath('data.filters.from', '2026-11-16');
+        $this->getJson('/collection-report-test/1/'.$collection.'?from=')->assertOk()->assertJsonPath('data.summary.orders_count', 2);
+        $this->getJson('/collection-report-test/1/'.$collection.'?from=2026-11-20&to=2026-11-10')->assertStatus(422);
+        $this->getJson('/collection-report-test/2/'.$collection)->assertForbidden();
+    }
 }

@@ -59,33 +59,13 @@ class CollectionWorkspace
             'name' => $line['name'] ?? 'Línea modificada o anulada', 'order_name' => $order?->shopify_order_name ?: '#'.$sale->order_id];
     }
 
-    public function overview(int $storeId, array $productIds, int $spentCents): array
+    public function overview(int $storeId, array $productIds, int $spentCents, ?string $from = null): array
     {
-        $variantIds = DB::table('variants')->join('products', 'products.id', '=', 'variants.product_id')
-            ->where('products.store_id', $storeId)->whereIn('products.id', $productIds)->pluck('variants.id')->all();
-        $variants = array_fill_keys($variantIds, true);
-        $salesCents = 0; $orderCount = 0;
-        $ordersReady = $this->ordersReady();
-        if (!$ordersReady && Schema::hasTable('orders') && DB::table('orders')->exists()) {
-            // Unknown legacy rows must not be reported as zero sales or mixed across stores.
-            return ['total_sales' => null, 'orders_count' => null, 'total_spent' => $spentCents / 100,
-                'remaining_recovery' => null, 'recovery_percent' => null, 'recovery_status' => 'neutral', 'sales_available' => false];
-        }
-        $hasItems = Schema::hasTable('order_items');
-        if ($variants && $ordersReady) Order::where('store_id', $storeId)->where(fn ($q) => $q->where('currency_code', 'PEN')->orWhereNull('currency_code'))
-            ->select(['id', 'store_id', 'status', 'currency_code', 'variants'])
-            ->chunkById(250, function ($orders) use ($variants, $hasItems, &$salesCents, &$orderCount) {
-                $items = $hasItems ? DB::table('order_items')->whereIn('order_id', $orders->modelKeys())->get()->groupBy('order_id') : collect();
-                foreach ($orders as $order) {
-                    $matches = false;
-                    foreach ($this->lines($order, $items->get($order->id, collect())) as $line) {
-                        if (!isset($variants[$line['variant_id']]) || $line['quantity'] <= 0) continue;
-                        $matches = true;
-                        $salesCents += (int) round($line['price'] * $line['quantity'] * 100);
-                    }
-                    if ($matches) $orderCount++;
-                }
-            });
+        $report = app(CollectionSalesReport::class)->report($storeId, $productIds, $from ? ['from' => $from] : []);
+        $summary = $report['summary'];
+        if (!$summary['sales_available']) return ['total_sales' => null, 'orders_count' => null, 'total_spent' => $spentCents / 100,
+            'remaining_recovery' => null, 'recovery_percent' => null, 'recovery_status' => 'neutral', 'sales_available' => false];
+        $salesCents = (int) round($summary['total_sales'] * 100); $orderCount = $summary['orders_count'];
         $percent = $spentCents > 0 ? round(100 * $salesCents / $spentCents, 2) : null;
         $status = $spentCents <= 0 ? 'neutral' : ($salesCents * 2 < $spentCents ? 'low' : ($salesCents > $spentCents ? 'recovered' : 'progress'));
         return ['total_sales' => $salesCents / 100, 'orders_count' => $orderCount, 'total_spent' => $spentCents / 100,
@@ -251,7 +231,7 @@ class CollectionWorkspace
         }
         return ['collection' => $collection, 'collections' => $collections->map(fn ($c) => $c->only(['id', 'name', 'description', 'launch_on']))->values(),
             'processes' => $processes, 'products' => $products, 'purchases' => $purchases, 'sales' => $salesRows, 'timeline' => $timeline,
-            'overview' => $this->overview($collection->store_id, $products->modelKeys(), $costCents),
+            'overview' => $this->overview($collection->store_id, $products->modelKeys(), $costCents, $collection->starts_on ? substr($collection->starts_on, 0, 10) : null),
             'summary' => ['processes' => count($processes), 'completed' => collect($processes)->where('status', 'completed')->count(), 'overdue' => $overdue,
                 'planned_units' => $planned, 'received_units' => $received, 'attributed_units' => $unitsSold,
                 'planned_expense' => $plannedCostCents / 100, 'pending_expense' => ($plannedCostCents - $costCents) / 100, 'planned_expense_missing' => $missingPlans,

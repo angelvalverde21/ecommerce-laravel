@@ -49,6 +49,14 @@ class CollectionDashboardController extends Controller
     {
         return responseOk($workspace->snapshot($this->collection($store, $request, $collection_id)));
     }
+    public function salesReport(Store $store, Request $request, int $collection_id, \App\Services\Collections\CollectionSalesReport $report)
+    {
+        $collection = $this->collection($store, $request, $collection_id);
+        $filters = $request->validate(['from' => 'nullable|date_format:Y-m-d', 'to' => 'nullable|date_format:Y-m-d',
+            'q' => 'nullable|string|max:180', 'page' => 'sometimes|integer|min:1', 'per_page' => 'sometimes|integer|min:1|max:100']);
+        if (!empty($filters['from']) && !empty($filters['to']) && $filters['to'] < $filters['from']) $this->fail('to', 'La fecha final debe ser posterior al inicio.');
+        return responseOk($report->forCollection($collection, $filters));
+    }
     public function update(Store $store, Request $request, int $collection_id)
     {
         $collection = $this->collection($store, $request, $collection_id);
