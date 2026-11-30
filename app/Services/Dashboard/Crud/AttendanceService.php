@@ -152,6 +152,8 @@ class AttendanceService
         $end = $schedule?->end_time ?? $employee->work_time_end;
         $type = $attendance ? ($attendance->work_type ?? 'onsite') : ($schedule?->work_type ?? 'onsite');
         $remote = $type === 'home_office';
+        $partTime = $employee->type === 'partime';
+        $dailyMinutes = $partTime ? 240 : 480;
         $justified = (bool) ($attendance?->absence_justified ?? false);
         $customHours = $remote && $attendance?->check_in && $attendance?->check_out;
         $missing = ! $attendance && $employee->payroll_uses_attendance !== false && ! in_array($type, ['home_office', 'rest'], true);
@@ -159,7 +161,7 @@ class AttendanceService
         $out = $remote && !$customHours ? null : $attendance?->check_out;
         $minutes = $in && $out ? $this->minutes($in, $out) : 0;
         if ($remote && !$customHours && $start && $end) {
-            $minutes = $this->minutes($start, $end);
+            $minutes = $partTime ? $dailyMinutes : $this->minutes($start, $end);
         }
         if ($justified) {
             $minutes = $start && $end ? $this->minutes($start, $end) : 540;
@@ -168,12 +170,12 @@ class AttendanceService
         $late = !$justified && !$remote && $in && $start
             ? CarbonImmutable::parse($start)->diffInMinutes(CarbonImmutable::parse($in), false) > ($employee->tolerance_minutes ?? 15)
             : false;
-        $breakSkipped = !$justified && (bool) ($attendance?->break_skipped ?? false);
-        $scheduledBreak = min(60, $computed);
+        $breakSkipped = !$partTime && !$justified && (bool) ($attendance?->break_skipped ?? false);
+        $scheduledBreak = $partTime ? 0 : min(60, $computed);
         $break = !$breakSkipped && in_array($type, ['onsite', 'home_office'], true) ? $scheduledBreak : 0;
         $paid = max(0, $computed - $break);
         $salaryDay = $employee->status && $employee->salary !== null ? round((float) $employee->salary / 30, 0) : null;
-        $salaryNet = $salaryDay === null ? null : round($salaryDay * $paid / 480, 2);
+        $salaryNet = $salaryDay === null ? null : round($salaryDay * $paid / $dailyMinutes, 2);
         if ($remote && !$customHours) {
             $salaryNet = $salaryDay === null ? null : round($salaryDay + ($breakSkipped ? $salaryDay * $scheduledBreak / 480 : 0), 2);
         } elseif (! $attendance && $type === 'rest') {
@@ -213,6 +215,7 @@ class AttendanceService
             'break_minutes' => $break,
             'break_skipped' => $breakSkipped,
             'paid_minutes' => $paid,
+            'expected_minutes' => $dailyMinutes,
             'salary_day' => $salaryDay,
             'salary_neto' => $salaryNet,
             'salary_extra' => $salaryDay === null ? null : ($missing ? -$salaryDay : round($salaryNet - $salaryDay, 2)),

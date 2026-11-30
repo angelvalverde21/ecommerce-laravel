@@ -231,10 +231,36 @@ class IndependentEmployeeTest extends TestCase
         $this->assertDatabaseMissing('attendances', ['employee_id' => 3, 'date' => '2026-11-03']);
     }
 
-    public function test_every_shift_deducts_rest_unless_skipped_manually_and_actual_extra_time_still_counts(): void
+    public function test_part_time_remote_days_receive_four_hours_without_lunch_or_salary_deductions(): void
     {
         $employee = Employee::findOrFail(3);
-        $employee->update(['type' => 'partime']);
+        $employee->update(['type' => 'partime', 'salary' => 1200]);
+        // Legacy schedules may span only three hours. A regular remote day credits the full part-time shift.
+        $employee->schedules()->create(['store_id' => 1, 'day_of_week' => 2, 'work_type' => 'home_office', 'start_time' => '09:00:00', 'end_time' => '12:00:00']);
+        $row = app(AttendanceService::class)->describe($employee->fresh(), null, '2026-11-03');
+        $this->assertSame(240, $row['paid_minutes']); $this->assertSame(0, $row['break_minutes']);
+        $this->assertSame(240, $row['expected_minutes']); $this->assertEquals(40, $row['salary_neto']);
+        $this->assertEquals(0, $row['salary_extra']);
+        $response = $this->postJson('/api/v1/sorelle/dashboard/attendances', [
+            'employee_id' => 3, 'date' => '2026-11-03', 'work_type' => 'home_office',
+        ])->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0);
+        $id = $response->json('data.id');
+        $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, ['break_skipped' => true])
+            ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0);
+        $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, [
+            'remote_hours_custom' => true, 'check_in' => '09:00', 'check_out' => '13:00',
+        ])->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.salary_neto', 40);
+        $short = $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, ['check_out' => '11:00'])
+            ->assertOk()->assertJsonPath('data.paid_minutes', 120)->assertJsonPath('data.salary_neto', 20);
+        $this->assertEquals(-20, $short->json('data.salary_extra'));
+        $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, ['work_type' => 'onsite', 'check_in' => '09:00', 'check_out' => '13:00'])
+            ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0)->assertJsonPath('data.salary_neto', 40);
+    }
+
+    public function test_full_time_deducts_rest_unless_skipped_manually_and_actual_extra_time_still_counts(): void
+    {
+        $employee = Employee::findOrFail(3);
+        $employee->update(['type' => 'fulltime']);
         $employee->schedules()->create(['store_id' => 1, 'day_of_week' => 4, 'work_type' => 'onsite', 'start_time' => '10:00:00', 'end_time' => '19:00:00', 'allow_extra_hours' => true]);
         $response = $this->postJson('/api/v1/sorelle/dashboard/attendances', [
             'employee_id' => 3, 'date' => '2026-11-05', 'check_in' => '10:00', 'check_out' => '19:00',
