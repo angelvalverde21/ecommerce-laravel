@@ -22,6 +22,7 @@ class EmployeeLaborSummaryService
             $start = $previous->startOfMonth()->day($previous->day <= 15 ? 1 : 16);
         }
         $employee = $store->employees()->with([
+            'user.roles',
             'schedules',
             'attendances' => fn ($query) => $query->whereBetween('date', [$ranges[2]['start']->toDateString(), $today->toDateString()]),
         ])->findOrFail($employeeId);
@@ -60,8 +61,9 @@ class EmployeeLaborSummaryService
         }
 
         return [
-            'employee' => $employee->only(['id', 'name', 'salary', 'type', 'status', 'payroll_uses_attendance', 'tag_sales']),
+            'employee' => $employee->only(['id', 'name', 'salary', 'type', 'status', 'payroll_uses_attendance', 'tag_sales', 'roles']),
             'as_of' => $today->toDateString(),
+            'is_month_end' => $today->isSameDay($today->endOfMonth()),
             'periods' => $periods,
         ];
     }

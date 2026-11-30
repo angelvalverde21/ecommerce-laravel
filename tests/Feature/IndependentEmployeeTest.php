@@ -257,6 +257,19 @@ class IndependentEmployeeTest extends TestCase
             ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0)->assertJsonPath('data.salary_neto', 20);
     }
 
+    public function test_labor_summary_identifies_sellers_and_calendar_month_end_for_the_combined_payment(): void
+    {
+        Employee::findOrFail(3)->user->assignRole('sales');
+        try {
+            foreach (['2026-11-29' => false, '2026-11-30' => true, '2026-12-01' => false, '2024-02-29' => true] as $date => $monthEnd) {
+                CarbonImmutable::setTestNow(CarbonImmutable::parse($date.' 12:00', 'America/Lima'));
+                $response = $this->getJson('/api/v1/sorelle/dashboard/employees/3/labor-summary')->assertOk()
+                    ->assertJsonPath('data.is_month_end', $monthEnd)->assertJsonPath('data.as_of', $date);
+                $this->assertContains('sales', $response->json('data.employee.roles'));
+            }
+        } finally { CarbonImmutable::setTestNow(); }
+    }
+
     public function test_part_time_payroll_uses_a_quarter_of_registered_salary_per_fortnight(): void
     {
         $employee = Employee::findOrFail(3);
