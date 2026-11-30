@@ -45,7 +45,7 @@ class EmployeePayrollSummaryService
                 : ($usesAttendance && $rows->isEmpty() ? 'Sin asistencias ni horario para calcular' : null);
             $amounts = null;
             if ($reason === null) {
-                $base = (int) round(round((float) $employee->salary * 100) / 2);
+                $base = (int) round(round((float) $employee->salary * 100) / ($employee->type === 'partime' ? 4 : 2));
                 $discounts = 0;
                 $extras = 0;
                 if ($usesAttendance) {

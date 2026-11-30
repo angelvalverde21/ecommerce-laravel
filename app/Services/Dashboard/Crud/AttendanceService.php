@@ -174,7 +174,7 @@ class AttendanceService
         $scheduledBreak = $partTime ? 0 : min(60, $computed);
         $break = !$breakSkipped && in_array($type, ['onsite', 'home_office'], true) ? $scheduledBreak : 0;
         $paid = max(0, $computed - $break);
-        $salaryDay = $employee->status && $employee->salary !== null ? round((float) $employee->salary / 30, 0) : null;
+        $salaryDay = $employee->status && $employee->salary !== null ? round((float) $employee->salary / ($partTime ? 60 : 30), 0) : null;
         $salaryNet = $salaryDay === null ? null : round($salaryDay * $paid / $dailyMinutes, 2);
         if ($remote && !$customHours) {
             $salaryNet = $salaryDay === null ? null : round($salaryDay + ($breakSkipped ? $salaryDay * $scheduledBreak / 480 : 0), 2);

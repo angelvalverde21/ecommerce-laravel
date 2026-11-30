@@ -239,7 +239,7 @@ class IndependentEmployeeTest extends TestCase
         $employee->schedules()->create(['store_id' => 1, 'day_of_week' => 2, 'work_type' => 'home_office', 'start_time' => '09:00:00', 'end_time' => '12:00:00']);
         $row = app(AttendanceService::class)->describe($employee->fresh(), null, '2026-11-03');
         $this->assertSame(240, $row['paid_minutes']); $this->assertSame(0, $row['break_minutes']);
-        $this->assertSame(240, $row['expected_minutes']); $this->assertEquals(40, $row['salary_neto']);
+        $this->assertSame(240, $row['expected_minutes']); $this->assertEquals(20, $row['salary_neto']);
         $this->assertEquals(0, $row['salary_extra']);
         $response = $this->postJson('/api/v1/sorelle/dashboard/attendances', [
             'employee_id' => 3, 'date' => '2026-11-03', 'work_type' => 'home_office',
@@ -249,12 +249,32 @@ class IndependentEmployeeTest extends TestCase
             ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0);
         $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, [
             'remote_hours_custom' => true, 'check_in' => '09:00', 'check_out' => '13:00',
-        ])->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.salary_neto', 40);
+        ])->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.salary_neto', 20);
         $short = $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, ['check_out' => '11:00'])
-            ->assertOk()->assertJsonPath('data.paid_minutes', 120)->assertJsonPath('data.salary_neto', 20);
-        $this->assertEquals(-20, $short->json('data.salary_extra'));
+            ->assertOk()->assertJsonPath('data.paid_minutes', 120)->assertJsonPath('data.salary_neto', 10);
+        $this->assertEquals(-10, $short->json('data.salary_extra'));
         $this->putJson('/api/v1/sorelle/dashboard/attendances/'.$id, ['work_type' => 'onsite', 'check_in' => '09:00', 'check_out' => '13:00'])
-            ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0)->assertJsonPath('data.salary_neto', 40);
+            ->assertOk()->assertJsonPath('data.paid_minutes', 240)->assertJsonPath('data.break_minutes', 0)->assertJsonPath('data.salary_neto', 20);
+    }
+
+    public function test_part_time_payroll_uses_a_quarter_of_registered_salary_per_fortnight(): void
+    {
+        $employee = Employee::findOrFail(3);
+        $employee->update(['type' => 'partime', 'salary' => 1200, 'payroll_uses_attendance' => false]);
+        $service = app(\App\Services\Dashboard\Employee\EmployeePayrollSummaryService::class);
+        try {
+            CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-30 12:00', 'America/Lima'));
+            $summary = $service->forStore(Store::findOrFail(1));
+            $item = collect($summary['items'])->firstWhere('id', 3);
+            $this->assertEquals(300, $item['amounts']['base']);
+            $this->assertEquals(300, $item['amounts']['net']);
+            $employee->update(['payroll_uses_attendance' => true]);
+            $employee->schedules()->create(['store_id' => 1, 'day_of_week' => 1, 'work_type' => 'home_office', 'start_time' => '09:00:00', 'end_time' => '13:00:00']);
+            $summary = $service->forStore(Store::findOrFail(1));
+            $item = collect($summary['items'])->firstWhere('id', 3);
+            $this->assertEquals(300, $item['amounts']['base']);
+            $this->assertEquals(300, $item['amounts']['net']);
+        } finally { CarbonImmutable::setTestNow(); }
     }
 
     public function test_full_time_deducts_rest_unless_skipped_manually_and_actual_extra_time_still_counts(): void
