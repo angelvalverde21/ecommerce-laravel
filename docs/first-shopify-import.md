@@ -74,10 +74,13 @@ comentarios no recuperados, 338 con comentarios recuperados y ninguno sin revisa
 
 ## Buscar nuevos pedidos
 
-El listado incluye **Buscar nuevos pedidos**. La acción agrega los pedidos que
-faltan a la ejecución seleccionada y muestra su progreso en segundo plano.
-`POST /orders/updates` recibe `run_id`; `GET /orders/updates/{id}` consulta el estado.
-Ambos conservan los permisos y el aislamiento por tienda de la sección.
+El listado incluye **Importación completa** (acceso a la carga inicial) y
+**Traer nuevos** (actualización directa desde Laravel, sin cola ni servicio de Windows).
+La carga completa usa el procesador original y queda deshabilitada después de completarse.
+`POST /orders/updates` recibe `run_id` y prepara una operación sin despachar trabajos;
+`POST /orders/updates/{id}/advance` ejecuta un paso y devuelve el progreso.
+`GET /orders/updates/{id}` solo consulta el estado. Las rutas conservan los permisos
+y el aislamiento por tienda de la sección.
 
 Migración: `2026_11_17_130000_create_import_shopify_order_updates_table.php`.
 La tabla `import_shopify_order_updates` conserva responsable, intervalo fijo de
@@ -96,21 +99,25 @@ Se consultan páginas completas de 50 pedidos con los campos originales, incluye
 notas, atributos, importes, direcciones, transacciones, envíos y reembolsos. Se usa el
 runner existente para recuperar todas las páginas de artículos, descuentos, eventos,
 metadatos, detalles de envíos/reembolsos y archivos del timeline. Clientes, variantes
-y productos referenciados que faltan se hidratan mediante tareas snapshot de hasta
-50 IDs; sus direcciones, imágenes y metadatos también se recuperan. No se reinician
+y productos referenciados que faltan se hidratan mediante pasos snapshot de hasta
+20 IDs; sus direcciones, imágenes y metadatos también se recuperan. No se reinician
 los cuatro exports completos ni se escriben las tablas definitivas.
 
 Las páginas se confirman en una transacción junto con su cursor y contadores. La
 operación solo termina cuando todos sus detalles y adjuntos han terminado; un error
-mantiene el checkpoint y habilita **Reintentar búsqueda**. El mismo procesador
-`RunInitialShopifyImport` conserva los locks y la cola dedicada. La pantalla consulta
-el progreso cada tres segundos, evita clics repetidos y recarga el listado al terminar.
+mantiene el checkpoint y habilita **Reintentar**. La pantalla solicita un paso cada
+tres segundos sin solapar peticiones; al terminar recarga el listado. Cada paso reutiliza
+el runner y su lock, con lotes de hasta 20 recursos. El origen interactivo limita cada
+consulta GraphQL a 10 segundos y un intento; no duerme durante reintentos largos.
+Los adjuntos también tienen un presupuesto de descarga de 10 segundos por paso.
+Si se cierra la pantalla, solo termina el paso que ya estaba en el servidor: el resto
+continúa al volver a abrirla. Los pasos y las reanudaciones incrementales no usan la cola.
 
 Verificación real de la consulta completa: 86 puntos solicitados para un lote de 50,
 con capacidad de 2,000 puntos y recuperación de 100 puntos/s en esta tienda. Se
 mantiene la pausa mínima de un segundo y la adaptación al presupuesto de Shopify.
-El procesador local actualizado registra su actividad en
-`storage/logs/import-shopify-worker-new-orders.log`.
+Solo la importación completa necesita el procesador. En desarrollo puede iniciarse
+desde el proyecto Angular con `npm run import:worker`; `npm start` ya no lo inicia.
 
 La primera ejecución real desde la interfaz terminó correctamente: 2 pedidos
 revisados, 1 agregado y sus 8 tareas de detalle completadas, sin errores. Conservó
@@ -284,7 +291,7 @@ write_products, read_customers o write_customers y acceso a datos protegidos de 
 
 ## Procesador
 
-La petición web solo encola `RunInitialShopifyImport` en la conexión dedicada
+La petición web de **Importación completa** encola `RunInitialShopifyImport` en la conexión dedicada
 `import_shopify`. El trabajo avanza en un while de hasta 20 segundos por turno y se
 libera por un segundo entre turnos. Timeout de tarea: 900 s; retry_after: 1,200 s.
 Un lock por ejecución protege contra trabajadores concurrentes y los checkpoints

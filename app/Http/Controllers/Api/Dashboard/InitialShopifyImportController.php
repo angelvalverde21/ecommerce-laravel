@@ -55,7 +55,7 @@ class InitialShopifyImportController extends Controller
     {
         $this->authorizeStore($store, $request);
         $values = $request->validate(['run_id' => ['required', 'uuid']]);
-        return responseOk($updates->present($updates->start($store, $values['run_id'], $request->user()->id)), 'Búsqueda de nuevos pedidos en cola.');
+        return responseOk($updates->present($updates->start($store, $values['run_id'], $request->user()->id)), 'Consulta de nuevos pedidos preparada.');
     }
 
     public function orderUpdate(Store $store, int $update_id, Request $request, InitialImportOrderUpdates $updates)
@@ -63,6 +63,13 @@ class InitialShopifyImportController extends Controller
         $this->authorizeStore($store, $request);
         $update = ImportShopifyOrderUpdate::whereHas('run', fn ($query) => $query->where('store_id', $store->id))->findOrFail($update_id);
         return responseOk($updates->present($update));
+    }
+
+    public function advanceOrderUpdate(Store $store, int $update_id, Request $request, InitialImportOrderUpdates $updates)
+    {
+        $this->authorizeStore($store, $request);
+        $update = ImportShopifyOrderUpdate::whereHas('run', fn ($query) => $query->where('store_id', $store->id))->findOrFail($update_id);
+        return responseOk($updates->present($updates->advance($update)));
     }
 
     public function order(Store $store, int $order_id, Request $request, InitialImportOrderBrowser $browser)

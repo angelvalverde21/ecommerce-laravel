@@ -475,19 +475,21 @@ class InitialShopifyImportTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_new_order_button_is_store_scoped_and_queues_only_one_operation_for_repeated_clicks(): void
+    public function test_new_order_button_is_store_scoped_and_creates_one_operation_without_queue_for_repeated_clicks(): void
     {
         $run = $this->runRecord(); $run->update(['status' => 'completed', 'completed_at' => now()]);
         $response = $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates', ['run_id' => $run->id])->assertOk()->assertJsonPath('data.status', 'queued');
         $id = $response->json('data.id');
         $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates', ['run_id' => $run->id])->assertOk()->assertJsonPath('data.id', $id);
-        $this->assertDatabaseCount('import_shopify_order_updates', 1); Queue::assertPushed(RunInitialShopifyImport::class, 1);
+        $this->assertDatabaseCount('import_shopify_order_updates', 1); Queue::assertNothingPushed();
         $this->assertDatabaseCount('import_shopify_tasks', 0); Http::assertNothingSent();
         $this->getJson('/api/v1/sorelle/dashboard/initial-import/orders/updates/'.$id)->assertOk()->assertJsonMissingPath('data.cursor');
         $this->getJson('/api/v1/other/dashboard/initial-import/orders/updates/'.$id)->assertForbidden();
+        $this->postJson('/api/v1/other/dashboard/initial-import/orders/updates/'.$id.'/advance')->assertForbidden();
         $this->postJson('/api/v1/other/dashboard/initial-import/orders/updates', ['run_id' => $run->id])->assertForbidden();
         $user = User::findOrFail(1); $user->syncRoles(['sales']); $this->actingAs($user->fresh(), 'api');
         $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates', ['run_id' => $run->id])->assertForbidden();
+        $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates/'.$id.'/advance')->assertForbidden();
     }
 
     public function test_new_orders_are_imported_with_all_details_references_and_evidence_without_reimporting_existing_orders(): void
@@ -526,9 +528,12 @@ class InitialShopifyImportTest extends TestCase
             return ['edges' => array_map(fn ($node) => ['node' => $node], $nodes), 'hasTimelineComment' => true,
                 'pageInfo' => ['hasNextPage' => $kind === 'order_items' && !$cursor, 'endCursor' => $kind === 'order_items' && !$cursor ? 'next-items' : 'end']];
         });
-        $runner = new InitialImportRunner($source, $writer);
+        $this->app->instance(\App\Services\Shopify\InitialImport\InitialImportDirectSource::class, $source);
         $finished = false;
-        for ($i = 0; $i < 60 && !$finished; $i++) $finished = $runner->tick($run->fresh());
+        for ($i = 0; $i < 60 && !$finished; $i++) {
+            $response = $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates/'.$update->id.'/advance')->assertOk();
+            $finished = $response->json('data.status') === 'completed';
+        }
         $this->assertTrue($finished); $this->assertSame('completed', $update->fresh()->status); $this->assertSame(1, $update->fresh()->added_orders);
         $this->assertDatabaseCount('import_shopify_orders', 2); $this->assertDatabaseCount('import_shopify_order_items', 2);
         foreach (['customers', 'products', 'variants', 'transactions', 'fulfillments', 'refunds', 'fulfillment_items', 'refund_items', 'events', 'images', 'addresses'] as $entity) $this->assertDatabaseCount('import_shopify_'.$entity, 1);
@@ -536,8 +541,9 @@ class InitialShopifyImportTest extends TestCase
         $this->assertSame('downloaded', $file->status);
         $original = json_decode(DB::table('import_shopify_orders')->where('shopify_id', 'gid://shopify/Order/1')->value('payload'), true);
         $this->assertSame('Keep original snapshot', $original['note']);
-        $repeat = $service->start(Store::find(1), $run->id, 1); $runner->tick($run->fresh()); $this->assertTrue($runner->tick($run->fresh()));
+        $repeat = $service->start(Store::find(1), $run->id, 1); $service->advance($repeat); $service->advance($repeat);
         $this->assertSame(0, $repeat->fresh()->added_orders); $this->assertDatabaseCount('import_shopify_orders', 2);
+        Queue::assertNothingPushed();
         foreach (['orders', 'products', 'variants', 'customers'] as $table) $this->assertDatabaseHas($table, ['sentinel' => 'unchanged']);
     }
 
@@ -547,16 +553,54 @@ class InitialShopifyImportTest extends TestCase
         $service = app(\App\Services\Shopify\InitialImport\InitialImportOrderUpdates::class); $update = $service->start(Store::find(1), $run->id, 1);
         $source = Mockery::mock(InitialImportSource::class); $source->shouldReceive('verifyAll')->twice();
         $source->shouldReceive('newOrders')->once()->withAnyArgs()->andReturn(['nodes' => [['id' => 'gid://shopify/Order/2', 'createdAt' => now()->subMinute()->toIso8601String()]], 'pageInfo' => ['hasNextPage' => true, 'endCursor' => 'saved-cursor']]);
-        $runner = new InitialImportRunner($source, app(InitialImportWriter::class)); $runner->tick($run->fresh());
+        $this->app->instance(\App\Services\Shopify\InitialImport\InitialImportDirectSource::class, $source);
+        $service->advance($update);
         $source->shouldReceive('newOrders')->once()->andThrow(new \RuntimeException('Network interrupted'));
-        (new RunInitialShopifyImport($run->id))->handle($runner);
+        $service->advance($update);
         $this->assertSame('failed', $update->fresh()->status); $this->assertSame('saved-cursor', $update->fresh()->cursor); $this->assertNull($update->fresh()->completed_at);
         $resumed = $service->start(Store::find(1), $run->id, 1); $this->assertSame($update->id, $resumed->id);
         $source->shouldReceive('newOrders')->once()->with(Mockery::any(), Mockery::any(), 'saved-cursor')->andReturn(['nodes' => [], 'pageInfo' => ['hasNextPage' => false, 'endCursor' => null]]);
         $source->shouldReceive('page')->andReturn(['edges' => [], 'hasTimelineComment' => false, 'pageInfo' => ['hasNextPage' => false, 'endCursor' => null]]);
-        $done = false; for ($i = 0; $i < 15 && !$done; $i++) $done = $runner->tick($run->fresh());
+        $done = false; for ($i = 0; $i < 15 && !$done; $i++) $done = $service->advance($update)->status === 'completed';
         $this->assertTrue($done); $this->assertSame('completed', $update->fresh()->status); $this->assertSame(1, $update->fresh()->added_orders);
         $this->assertDatabaseCount('import_shopify_order_updates', 1); $this->assertDatabaseCount('import_shopify_orders', 1);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_direct_empty_search_finishes_without_queue_configuration_and_completed_steps_are_idempotent(): void
+    {
+        $run = $this->runRecord(); $run->update(['status' => 'completed']);
+        config(['queue.connections.import_shopify.driver' => 'null']);
+        Http::fake(['*graphql.json' => Http::sequence()
+            ->push(['data' => ['shop' => ['myshopifyDomain' => 'example-test.myshopify.com'], 'currentAppInstallation' => ['accessScopes' => [['handle' => 'read_orders'], ['handle' => 'read_all_orders']]]]])
+            ->push(['data' => ['orders' => ['nodes' => [], 'pageInfo' => ['hasNextPage' => false, 'endCursor' => null]]]])]);
+        $id = $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates', ['run_id' => $run->id])->assertOk()->json('data.id');
+        $url = '/api/v1/sorelle/dashboard/initial-import/orders/updates/'.$id.'/advance';
+        $this->postJson($url)->assertOk()->assertJsonPath('data.status', 'importing');
+        $this->postJson($url)->assertOk()->assertJsonPath('data.status', 'completed')->assertJsonPath('data.added_orders', 0);
+        $this->postJson($url)->assertOk()->assertJsonPath('data.status', 'completed');
+        Queue::assertNothingPushed(); Http::assertSentCount(2);
+    }
+
+    public function test_parallel_direct_steps_leave_the_cursor_untouched_until_the_existing_request_finishes(): void
+    {
+        $run = $this->runRecord(); $run->update(['status' => 'completed']);
+        $service = app(\App\Services\Shopify\InitialImport\InitialImportOrderUpdates::class);
+        $update = $service->start(Store::find(1), $run->id, 1);
+        $lock = \Illuminate\Support\Facades\Cache::lock('initial-shopify:'.$run->id, 1000);
+        $this->assertTrue($lock->get());
+        try {
+            $this->postJson('/api/v1/sorelle/dashboard/initial-import/orders/updates/'.$update->id.'/advance')->assertOk()->assertJsonPath('data.status', 'queued');
+            Http::assertNothingSent();
+        } finally { $lock->release(); }
+    }
+
+    public function test_full_import_is_disabled_after_completion(): void
+    {
+        $run = $this->runRecord(); $run->update(['status' => 'completed']);
+        $this->postJson('/api/v1/sorelle/dashboard/initial-import/shopify')->assertConflict();
+        $this->assertDatabaseCount('import_shopify_runs', 1);
+        Queue::assertNothingPushed();
     }
 
     public function test_source_spaces_queries_and_respects_throttling_and_missing_scopes(): void

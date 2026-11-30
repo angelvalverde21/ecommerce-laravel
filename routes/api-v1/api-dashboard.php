@@ -144,6 +144,7 @@ Route::prefix('v1/{store}/dashboard')->middleware('api')->middleware(['auth:api'
     Route::get('/initial-import/orders', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'orders']);
     Route::post('/initial-import/orders/updates', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'findNewOrders']);
     Route::get('/initial-import/orders/updates/{update_id}', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'orderUpdate'])->whereNumber('update_id');
+    Route::post('/initial-import/orders/updates/{update_id}/advance', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'advanceOrderUpdate'])->whereNumber('update_id');
     Route::get('/initial-import/orders/{order_id}', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'order'])->whereNumber('order_id');
     Route::get('/initial-import/orders/{order_id}/events', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'events'])->whereNumber('order_id');
     Route::get('/initial-import/orders/{order_id}/attachments/{attachment_id}', [\App\Http\Controllers\Api\Dashboard\InitialShopifyImportController::class, 'attachment'])->whereNumber('order_id')->whereNumber('attachment_id');

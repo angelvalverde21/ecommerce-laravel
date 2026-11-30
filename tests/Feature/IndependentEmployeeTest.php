@@ -375,6 +375,7 @@ class IndependentEmployeeTest extends TestCase
 
     public function test_labor_summary_shows_current_and_previous_two_fortnights_without_future_absences(): void
     {
+        Employee::find(3)->update(['tag_sales' => 'JENNIFER']);
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-06 12:00', 'America/Lima'));
         try {
             Employee::find(3)->schedules()->create([
@@ -386,6 +387,7 @@ class IndependentEmployeeTest extends TestCase
                 'check_in' => '09:00:00', 'check_out' => '19:00:00',
             ]);
             $response = $this->getJson('/api/v1/sorelle/dashboard/employees/3/labor-summary')->assertOk()
+                ->assertJsonPath('data.employee.tag_sales', 'JENNIFER')
                 ->assertJsonCount(3, 'data.periods')
                 ->assertJsonPath('data.periods.0.start_date', '2026-11-01')
                 ->assertJsonPath('data.periods.0.end_date', '2026-11-15')

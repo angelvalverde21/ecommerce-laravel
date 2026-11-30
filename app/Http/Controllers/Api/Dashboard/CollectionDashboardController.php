@@ -53,7 +53,7 @@ class CollectionDashboardController extends Controller
     {
         $collection = $this->collection($store, $request, $collection_id);
         $filters = $request->validate(['from' => 'nullable|date_format:Y-m-d', 'to' => 'nullable|date_format:Y-m-d',
-            'q' => 'nullable|string|max:180', 'page' => 'sometimes|integer|min:1', 'per_page' => 'sometimes|integer|min:1|max:100']);
+            'q' => 'nullable|string|max:180', 'group_by' => 'sometimes|in:variant', 'page' => 'sometimes|integer|min:1', 'per_page' => 'sometimes|integer|min:1|max:100']);
         if (!empty($filters['from']) && !empty($filters['to']) && $filters['to'] < $filters['from']) $this->fail('to', 'La fecha final debe ser posterior al inicio.');
         return responseOk($report->forCollection($collection, $filters));
     }

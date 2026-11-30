@@ -2,7 +2,6 @@
 
 namespace App\Services\Shopify\InitialImport;
 
-use App\Jobs\RunInitialShopifyImport;
 use App\Models\ImportShopifyOrderUpdate;
 use App\Models\ImportShopifyRun;
 use App\Models\Store;
@@ -15,7 +14,7 @@ class InitialImportOrderUpdates
 {
     public function start(Store $store, string $runId, int $userId): ImportShopifyOrderUpdate
     {
-        foreach (app(InitialImportService::class)->checks($store) as $check) abort_unless($check['ready'], 422, $check['label'].' pendiente.');
+        foreach (app(InitialImportService::class)->checks($store, false) as $check) abort_unless($check['ready'], 422, $check['label'].' pendiente.');
         return Cache::lock('initial-shopify-store:'.$store->id, 10)->block(3, function () use ($store, $runId, $userId) {
             return DB::transaction(function () use ($store, $runId, $userId) {
                 $run = ImportShopifyRun::where('store_id', $store->id)->lockForUpdate()->findOrFail($runId);
@@ -39,10 +38,34 @@ class InitialImportOrderUpdates
                 }
                 $run->update(['status' => 'queued', 'access_verified' => false, 'current_task' => 'new_orders', 'completed_at' => null,
                     'error_code' => null, 'error_message' => null, 'heartbeat_at' => now()]);
-                RunInitialShopifyImport::dispatch($run->id)->afterCommit();
                 return $update;
             });
         });
+    }
+
+    /** One checkpointed step per HTTP request. Uses the same lock as the legacy worker. */
+    public function advance(ImportShopifyOrderUpdate $update): ImportShopifyOrderUpdate
+    {
+        $lock = Cache::lock('initial-shopify:'.$update->run_id, 1000);
+        if (!$lock->get()) return $update->fresh();
+        try {
+            $update->refresh();
+            if (!in_array($update->status, ['queued', 'scanning', 'importing'], true)) return $update;
+            $run = $update->run()->firstOrFail();
+            abort_unless(in_array($run->status, ['queued', 'running'], true), 409, 'La importación ya no está activa.');
+            try {
+                $runner = new InitialImportRunner(app(InitialImportDirectSource::class), app(InitialImportWriter::class));
+                $runner->tick($run, 20, true);
+            } catch (\Throwable $error) {
+                $message = 'No se pudo completar la consulta a Shopify. Reintenta para continuar desde el avance guardado.';
+                $run->update(['status' => 'failed', 'error_code' => 'DIRECT_UPDATE_STOPPED', 'error_message' => $message, 'heartbeat_at' => now()]);
+                $this->fail($run, $message);
+                report($error);
+            }
+            return $update->fresh();
+        } finally {
+            $lock->release();
+        }
     }
 
     public function active(ImportShopifyRun $run): ?ImportShopifyOrderUpdate

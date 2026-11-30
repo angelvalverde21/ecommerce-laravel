@@ -35,7 +35,7 @@ class InitialImportAttachments
         }
     }
 
-    public function archive(ImportShopifyRun $run, string $key): void
+    public function archive(ImportShopifyRun $run, string $key, int $timeout = 120): void
     {
         if (!Str::isUuid($run->id) || !preg_match('/^[a-f0-9]{64}$/', $key)) throw new RuntimeException('Identificación de adjunto inválida.');
         $record = DB::table('import_shopify_event_attachments')->where('run_id', $run->id)->where('task_key', $key)->first();
@@ -50,7 +50,7 @@ class InitialImportAttachments
 
         $temporary = $path.'.download';
         try {
-            $headers = $this->download($payload['url'], $temporary);
+            $headers = $this->download($payload['url'], $temporary, $timeout);
             clearstatcache(true, $temporary);
             $actual = is_file($temporary) ? filesize($temporary) : 0;
             if ($actual <= 0 || $actual > self::MAX_BYTES || (is_numeric($headers['content_length']) && (int) $headers['content_length'] !== $actual)) {
@@ -88,8 +88,9 @@ class InitialImportAttachments
         }
     }
 
-    private function download(string $url, string $path): array
+    private function download(string $url, string $path, int $timeout = 120): array
     {
+        $deadline = microtime(true) + $timeout;
         for ($redirect = 0; $redirect < 4; $redirect++) {
             $parts = parse_url($url);
             $host = strtolower($parts['host'] ?? '');
@@ -100,7 +101,9 @@ class InitialImportAttachments
             }
             try {
                 // No API token/cookies are forwarded to the file host. Validate every redirect.
-                $response = Http::withHeaders(['Accept' => 'application/octet-stream', 'Accept-Encoding' => 'identity'])->connectTimeout(10)->timeout(120)->withOptions([
+                $remaining = $deadline - microtime(true);
+                if ($remaining <= 0) throw new RuntimeException('La descarga agotó el tiempo de consulta. Reintenta para continuar.');
+                $response = Http::withHeaders(['Accept' => 'application/octet-stream', 'Accept-Encoding' => 'identity'])->connectTimeout(min(10, $remaining))->timeout($remaining)->withOptions([
                     'allow_redirects' => false, 'sink' => $path,
                     'progress' => static function ($total, $received) {
                         if ($total > self::MAX_BYTES || $received > self::MAX_BYTES) throw new RuntimeException('El adjunto excede el límite de descarga.');

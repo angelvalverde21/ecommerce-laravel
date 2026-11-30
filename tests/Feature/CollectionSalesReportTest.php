@@ -32,6 +32,42 @@ class CollectionSalesReportTest extends TestCase
         return array_replace(['quantity' => 4, 'currentQuantity' => 4, 'sku' => 'BL-S', 'variantTitle' => 'S', 'variant' => ['id' => 'gid://shopify/ProductVariant/101'], 'originalTotalSet' => ['shopMoney' => ['amount' => '400']], 'discountedTotalSet' => ['shopMoney' => ['amount' => '360']], 'discountAllocations' => [['allocatedAmountSet' => ['shopMoney' => ['amount' => '40']]], ['allocatedAmountSet' => ['shopMoney' => ['amount' => '20']]]]], $overrides);
     }
     private function report(array $filters = []): array { return app(CollectionSalesReport::class)->report(1, [1], $filters); }
+    public function test_grouping_totals_all_pages_by_variant_and_keeps_colors_and_sizes_separate(): void
+    {
+        DB::table('products')->where('id', 1)->update(['name' => 'Blusa Roja']);
+        DB::table('products')->where('id', 2)->update(['name' => 'Blusa Azul']);
+        DB::table('variants')->insert(['id' => 4, 'product_id' => 1, 'title' => 'M', 'sku' => 'BL-M', 'shopify_variant_id' => '104']);
+        $line = fn ($qty, $amount, $id = '101', $size = 'S') => $this->line([
+            'quantity' => $qty, 'currentQuantity' => $qty, 'variant' => ['id' => 'gid://shopify/ProductVariant/'.$id], 'variantTitle' => $size,
+            'originalTotalSet' => ['shopMoney' => ['amount' => $amount]], 'discountAllocations' => [],
+        ]);
+        $this->stage('1', lines: [$line(2, 20), $line(1, 15)]);
+        $this->stage('2', lines: [$line(2, 20), $line(1, 30, '104', 'M')]);
+        $this->stage('3', lines: [$line(3, 60, '102')]);
+        $this->stage('4', ['createdAt' => '2026-11-01T12:00:00Z'], [$line(10, 100)]);
+        $service = app(CollectionSalesReport::class);
+        $filters = ['from' => '2026-11-16', 'group_by' => 'variant', 'per_page' => 1];
+        $report = $service->report(1, [1, 2], $filters);
+        $this->assertTrue($report['grouped']);
+        $this->assertSame(3, $report['total']); $this->assertSame(3, $report['last_page']);
+        $this->assertCount(1, $report['items']);
+        $row = $report['items'][0];
+        $this->assertSame('Blusa Roja', $row['product']); $this->assertSame('S', $row['variant']);
+        $this->assertSame(5, $row['quantity']); $this->assertEquals(55, $row['amount']);
+        $this->assertEquals(11, $row['unit_price']); $this->assertSame(2, $row['orders_count']);
+        $this->assertNull($row['order_id']);
+        $this->assertSame(9, $report['summary']['units']); $this->assertEquals(145, $report['summary']['total_sales']);
+        $this->assertSame(3, $report['summary']['orders_count']);
+        $plain = $service->report(1, [1, 2], ['from' => '2026-11-16']);
+        $this->assertSame($plain['summary'], $report['summary']);
+        $second = $service->report(1, [1, 2], [...$filters, 'page' => 2]);
+        $this->assertSame('Blusa Azul', $second['items'][0]['product']);
+        $third = $service->report(1, [1, 2], [...$filters, 'page' => 3]);
+        $this->assertSame('M', $third['items'][0]['variant']);
+        $searched = $service->report(1, [1, 2], [...$filters, 'q' => 'roja']);
+        $this->assertSame(2, $searched['total']); $this->assertSame(6, $searched['summary']['units']);
+    }
+
     private function readyOrders(): void
     {
         Schema::table('orders', function (Blueprint $t) { $t->integer('store_id')->default(1); $t->string('shopify_order_id')->nullable(); $t->string('shopify_order_name')->nullable(); $t->string('status')->default('registrado'); $t->string('currency_code')->default('PEN'); $t->json('variants')->nullable(); });
@@ -72,5 +108,29 @@ class CollectionSalesReportTest extends TestCase
         $this->assertEquals(680, $r['summary']['total_sales']); $this->assertSame(2, $r['summary']['orders_count']); $this->assertSame(8, $r['summary']['units']);
         $this->assertSame(2, $r['last_page']); $this->assertCount(1, $r['items']); $this->assertSame('#3', $r['items'][0]['order_name']);
         $this->assertEquals(0, $this->report(['from' => '2026-11-16', 'q' => 'missing'])['summary']['total_sales']);
+    }
+
+    public function test_searches_customer_and_product_names_without_accents_and_returns_item_image(): void
+    {
+        $url = 'https://cdn.shopify.com/test-blusa.jpg';
+        $this->stage('1', ['customer' => ['displayName' => 'María García']], [$this->line(['image' => ['url' => $url]])]);
+        $this->stage('2', ['shippingAddress' => ['name' => 'Lucía Pérez']]);
+        $report = $this->report(['q' => 'maria garcia']);
+        $this->assertSame(1, $report['summary']['orders_count']);
+        $this->assertSame('María García', $report['items'][0]['customer_name']);
+        $this->assertSame($url, $report['items'][0]['image']['url_thumbnail']);
+        $this->assertSame(1, $this->report(['q' => 'lucia perez'])['summary']['orders_count']);
+        $this->assertSame(2, $this->report(['q' => 'BLUSA'])['summary']['orders_count']);
+    }
+
+    public function test_customer_name_from_definitive_order_payload_is_searchable(): void
+    {
+        $this->readyOrders();
+        Schema::create('order_shopify_details', function (Blueprint $t) { $t->id(); $t->integer('order_id'); $t->json('source_payload'); });
+        $id = DB::table('orders')->insertGetId(['variants' => json_encode([['id' => 1, 'quantity' => 1, 'price' => 75]])]);
+        DB::table('order_shopify_details')->insert(['order_id' => $id, 'source_payload' => json_encode(['customer' => ['firstName' => 'José', 'lastName' => 'Pérez']])]);
+        $report = $this->report(['q' => 'jose perez']);
+        $this->assertSame(1, $report['summary']['orders_count']);
+        $this->assertSame('José Pérez', $report['items'][0]['customer_name']);
     }
 }

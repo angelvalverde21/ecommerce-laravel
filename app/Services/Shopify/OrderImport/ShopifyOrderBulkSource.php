@@ -27,10 +27,10 @@ class ShopifyOrderBulkSource
             throw new RuntimeException('Versión de Shopify no válida.');
         }
         $attempt = 0;
-        while ($attempt < 5) {
+        while ($attempt < $this->requestAttempts()) {
             $attempt++;
             $response = Http::withHeaders(['X-Shopify-Access-Token' => config('shopify.token')])
-                ->acceptJson()->connectTimeout(10)->timeout(60)
+                ->acceptJson()->connectTimeout($this->requestConnectTimeout())->timeout($this->requestTimeout())
                 ->post('https://'.$this->domain().'/admin/api/'.$version.'/graphql.json', [
                     'query' => $query,
                     'variables' => (object) $variables,
@@ -43,7 +43,7 @@ class ShopifyOrderBulkSource
             $rateLimited = empty($json['data']) && ($response->status() === 429
                 || ($response->successful() && $this->onlyThrottleErrors($json)));
             if ($rateLimited) {
-                if ($attempt === 5) {
+                if ($attempt === $this->requestAttempts()) {
                     throw new RuntimeException('Shopify continúa limitando las solicitudes tras cinco intentos. Reanuda más tarde; se conserva el progreso.');
                 }
                 $delay = $this->retryDelay($response, $json, $attempt);
@@ -68,6 +68,9 @@ class ShopifyOrderBulkSource
     }
 
     protected function observeCost(array $cost): void {}
+    protected function requestAttempts(): int { return 5; }
+    protected function requestTimeout(): int { return 60; }
+    protected function requestConnectTimeout(): int { return 10; }
     protected function apiVersion(): string { return (string) config('shopify.version'); }
 
     private function onlyThrottleErrors(?array $json): bool

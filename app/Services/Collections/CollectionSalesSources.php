@@ -42,6 +42,7 @@ class CollectionSalesSources
                 'discountedUnitPriceSet' => ['shopMoney' => ['amount' => $line['price'] ?? 0]], 'line_key' => 'snapshot:'.$index];
             yield ['id' => $order->id, 'source' => 'orders', 'shopify_id' => $order->shopify_order_id ?? $payload['id'] ?? null,
                 'name' => $order->shopify_order_name ?? $payload['name'] ?? '#'.$order->id,
+                'customer_name' => $this->customerName($payload) ?: ($order->customer_name ?? ''),
                 'date' => $payload['createdAt'] ?? $order->created_at ?? null, 'currency' => $order->currency_code ?? 'PEN',
                 'cancelled' => !empty($payload['cancelledAt']) || in_array(strtolower($order->status), ['cancelled', 'canceled', 'cancelado', 'anulado', 'refunded']),
                 'test' => $payload['test'] ?? false, 'items' => $items];
@@ -70,12 +71,25 @@ class CollectionSalesSources
             $payload = $this->decode($order->payload);
             $items = DB::table('import_shopify_order_items')->where('run_id', $order->run_id)->where('parent_shopify_id', $order->shopify_id)
                 ->get(['id', 'payload'])->map(fn ($item) => [...$this->decode($item->payload), 'line_key' => 'import:'.$item->id])->all();
+            if (Schema::hasTable('import_shopify_variants') && Schema::hasTable('import_shopify_products') && Schema::hasTable('import_shopify_images')) {
+                $items = app(\App\Services\Shopify\InitialImport\InitialImportOrderItemImages::class)->enrich($order->run_id, $items);
+            }
             yield ['id' => $order->id, 'source' => 'imports', 'shopify_id' => $payload['id'] ?? $order->shopify_id,
                 'name' => $payload['name'] ?? $order->shopify_id, 'date' => $payload['createdAt'] ?? null,
+                'customer_name' => $this->customerName($payload),
                 'updated' => $payload['updatedAt'] ?? $order->updated_at, 'currency' => $payload['currencyCode'] ?? '',
                 'cancelled' => !empty($payload['cancelledAt']), 'test' => $payload['test'] ?? false, 'items' => $items];
         }
     }
 
     private function decode($value): array { return is_array($value) ? $value : (json_decode($value ?? '[]', true) ?: []); }
+
+    private function customerName(array $payload): string
+    {
+        $customer = $payload['customer'] ?? [];
+        return trim($customer['displayName'] ?? '')
+            ?: trim(($customer['firstName'] ?? '').' '.($customer['lastName'] ?? ''))
+            ?: trim($payload['shippingAddress']['name'] ?? '')
+            ?: trim($payload['billingAddress']['name'] ?? '');
+    }
 }

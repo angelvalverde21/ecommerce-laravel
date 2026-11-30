@@ -2,6 +2,9 @@
 namespace App\Services\Collections;
 
 use App\Models\Collection;
+use App\Models\Image;
+use App\Models\Product;
+use Illuminate\Support\Str;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -24,6 +27,8 @@ class CollectionSalesReport
     {
         $variants = DB::table('variants as v')->join('products as p', 'p.id', '=', 'v.product_id')->where('p.store_id', $store)
             ->whereIn('p.id', $products)->get(['v.*', 'p.name as product_name'])->keyBy('id');
+        $images = Schema::hasTable('images') ? Image::where('imageable_type', (new Product)->getMorphClass())
+            ->whereIn('imageable_id', $variants->pluck('product_id')->unique())->orderBy('id')->get()->unique('imageable_id')->keyBy('imageable_id') : collect();
         $shopify = []; $ambiguous = [];
         foreach ($variants as $variant) if ($key = $this->shopifyId($variant->shopify_variant_id ?? null)) {
             if (isset($shopify[$key])) $ambiguous[$key] = true;
@@ -62,23 +67,56 @@ class CollectionSalesReport
                 $cents = (int) round($full * 100 * $qty / max(1, $originalQty));
                 $row = ['key' => $key.':'.$line['line_key'], 'order_key' => $key, 'order_id' => $order['id'], 'source' => $order['source'],
                     'order_name' => $order['name'], 'date' => $order['date'], 'product_id' => $variant->product_id, 'product' => $variant->product_name,
+                    'customer_name' => $order['customer_name'] ?? '',
+                    'image' => $line['display_image'] ?? $images->get($variant->product_id)?->toArray()
+                        ?? (isset($line['image']['url']) ? ['url_thumbnail' => $line['image']['url'], 'url_large' => $line['image']['url']] : null),
                     'variant_id' => $variant->id, 'variant' => $line['variantTitle'] ?? $line['variant']['title'] ?? $variant->title ?? '',
                     'sku' => $line['sku'] ?? $variant->sku ?? '', 'quantity' => $qty, 'unit_price' => round($cents / 100 / $qty, 6), 'amount' => $cents / 100];
-                $query = mb_strtolower(trim($filters['q'] ?? ''));
-                if ($query !== '' && !str_contains(mb_strtolower(implode(' ', [$row['order_name'], $row['product'], $row['variant'], $row['sku']])), $query)) continue;
+                $query = Str::lower(Str::ascii(trim($filters['q'] ?? '')));
+                if ($query !== '' && !str_contains(Str::lower(Str::ascii(implode(' ', [$row['order_name'], $row['customer_name'], $row['product'], $line['name'] ?? $line['title'] ?? '', $row['variant'], $row['sku']]))), $query)) continue;
                 $rows[] = $row;
             }
         }
         usort($rows, fn ($a, $b) => strcmp($b['date'] ?? '', $a['date'] ?? '') ?: strcmp($b['key'], $a['key']));
         $available = $this->sources->ordersReady() || $this->sources->importedReady() || !Schema::hasTable('orders') || !DB::table('orders')->exists();
-        $perPage = max(1, min(100, (int) ($filters['per_page'] ?? 25))); $last = max(1, (int) ceil(count($rows) / $perPage)); $page = min($last, max(1, (int) ($filters['page'] ?? 1)));
+        $grouped = ($filters['group_by'] ?? null) === 'variant';
+        $displayRows = $grouped ? $this->groupVariants($rows) : $rows;
+        $perPage = max(1, min(100, (int) ($filters['per_page'] ?? 25))); $last = max(1, (int) ceil(count($displayRows) / $perPage)); $page = min($last, max(1, (int) ($filters['page'] ?? 1)));
         return ['summary' => ['total_sales' => $available ? round(array_sum(array_column($rows, 'amount')), 2) : null,
             'orders_count' => $available ? count(array_unique(array_column($rows, 'order_key'))) : null,
             'products_count' => count(array_unique(array_column($rows, 'product_id'))), 'variants_count' => count(array_unique(array_column($rows, 'variant_id'))),
             'units' => array_sum(array_column($rows, 'quantity')), 'sales_available' => $available],
             'coverage' => ['unlinked_variants' => $variants->filter(fn ($v) => !$this->shopifyId($v->shopify_variant_id ?? null))->count(), 'ambiguous_variants' => count($ambiguous), 'excluded_currency_lines' => $foreign],
             'filters' => ['from' => $filters['from'] ?? null, 'to' => $filters['to'] ?? null],
-            'items' => array_slice($rows, ($page - 1) * $perPage, $perPage), 'total' => count($rows), 'current_page' => $page, 'last_page' => $last];
+            'grouped' => $grouped,
+            'items' => array_slice($displayRows, ($page - 1) * $perPage, $perPage), 'total' => count($displayRows), 'current_page' => $page, 'last_page' => $last];
+    }
+
+    private function groupVariants(array $rows): array
+    {
+        $groups = [];
+        foreach ($rows as $row) {
+            $key = $row['product_id'].':'.$row['variant_id'];
+            if (!isset($groups[$key])) {
+                $groups[$key] = [...$row, 'key' => 'variant:'.$key, 'order_id' => null, 'source' => null,
+                    'order_name' => '', 'customer_name' => '', 'date' => null, 'quantity' => 0, 'cents' => 0, 'orders' => []];
+            }
+            $groups[$key]['quantity'] += $row['quantity'];
+            $groups[$key]['cents'] += (int) round($row['amount'] * 100);
+            $groups[$key]['orders'][$row['order_key']] = true;
+            if (!$groups[$key]['image'] && $row['image']) $groups[$key]['image'] = $row['image'];
+        }
+        $result = [];
+        foreach ($groups as $group) {
+            $group['amount'] = $group['cents'] / 100;
+            $group['unit_price'] = round($group['amount'] / $group['quantity'], 6);
+            $group['orders_count'] = count($group['orders']);
+            unset($group['orders'], $group['cents'], $group['order_key']);
+            $result[] = $group;
+        }
+        usort($result, fn ($a, $b) => $b['quantity'] <=> $a['quantity']
+            ?: strnatcasecmp($a['product'], $b['product']) ?: strnatcasecmp($a['variant'], $b['variant']) ?: strcmp($a['key'], $b['key']));
+        return $result;
     }
 
     private function shopifyId($id): string { return $id ? preg_replace('~^.*/~', '', (string) $id) : ''; }

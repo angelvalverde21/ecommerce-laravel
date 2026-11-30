@@ -1121,6 +1121,7 @@ class ShopifyOrderService extends ShopifyBaseService
 
     public function getOrdersByTag($tag, int $limit = 20, $cursor = null): array
     {
+        $salesQuery = json_encode(SalesTagQuery::build($tag).' financial_status:paid cancelled_at:null fulfillment_status:fulfilled created_at:>=2026-01-07 created_at:<=2026-02-06', JSON_THROW_ON_ERROR);
         Log::info('getOrdersPrepared');
 
         // Asegurar límite mínimo
@@ -1144,7 +1145,7 @@ class ShopifyOrderService extends ShopifyBaseService
                                         first: :limit,
                                         sortKey: CREATED_AT,
                                         reverse: true,
-                                        query: "financial_status:paid  tag:$tag cancelled_at:null fulfillment_status:fulfilled created_at:>=2026-01-07 created_at:<=2026-02-06",
+                                        query: $salesQuery,
                                         after: :cursor
                                     ) {
                                         pageInfo {
@@ -1253,7 +1254,7 @@ class ShopifyOrderService extends ShopifyBaseService
                 first: 50,
                 sortKey: CREATED_AT,
                 reverse: true,
-                query: ":searchQuery financial_status:paid cancelled_at:null fulfillment_status:fulfilled created_at:>=:start created_at:<=:end",
+                query: :searchQuery,
                 after: :cursor
             ) {
                 pageInfo {
@@ -1313,7 +1314,10 @@ class ShopifyOrderService extends ShopifyBaseService
             $tag
         ) {
 
-            $searchQuery = "(tag:$tag OR note:$tag)";
+            $searchQuery = json_encode(
+                SalesTagQuery::build($tag, true)." financial_status:paid cancelled_at:null fulfillment_status:fulfilled created_at:>=$start created_at:<=$end",
+                JSON_THROW_ON_ERROR
+            );
 
             return str_replace(
                 [':start', ':end', ':searchQuery', ':cursor'],

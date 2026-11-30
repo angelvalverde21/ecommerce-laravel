@@ -10,7 +10,7 @@ class InitialImportRunner
 {
     public function __construct(private InitialImportSource $source, private InitialImportWriter $writer) {}
 
-    public function tick(ImportShopifyRun $run): bool
+    public function tick(ImportShopifyRun $run, int $batchSize = 250, bool $interactive = false): bool
     {
         if ($run->shop_domain !== self::domain() || $run->api_version !== config('shopify.initial_import_version')) throw new RuntimeException('La conexión Shopify cambió. Restaura la conexión original antes de reanudar.');
         if (!$run->access_verified) {
@@ -35,13 +35,13 @@ class InitialImportRunner
         }
         $run->update(['status' => 'running', 'current_task' => $task->kind, 'heartbeat_at' => now()]);
         if (isset(InitialImportQueries::SNAPSHOTS[$task->kind])) {
-            $this->snapshot($run, $task);
+            $this->snapshot($run, $task, $batchSize);
         } elseif ($task->kind === 'event_attachments') {
-            $this->attachment($run, $task);
+            $this->attachment($run, $task, $interactive ? 10 : 120);
         } elseif (isset(InitialImportQueries::ROOTS[$task->kind])) {
             $this->bulk($run, $task);
         } else {
-            $batch = $task->cursor === null ? DB::table('import_shopify_tasks')->where('run_id', $run->id)->where('kind', $task->kind)->where('status', '!=', 'completed')->whereNull('cursor')->orderBy('id')->limit(250)->get() : collect([$task]);
+            $batch = $task->cursor === null ? DB::table('import_shopify_tasks')->where('run_id', $run->id)->where('kind', $task->kind)->where('status', '!=', 'completed')->whereNull('cursor')->orderBy('id')->limit($batchSize)->get() : collect([$task]);
             $pages = $batch->count() > 1 ? $this->source->batch($task->kind, $batch->pluck('owner_id')->all())
                 : [$task->owner_id => $this->source->page($task->kind, $task->owner_id, $task->cursor)];
             DB::transaction(function () use ($run, $batch, $pages, $update) {
@@ -52,9 +52,9 @@ class InitialImportRunner
         return false;
     }
 
-    private function snapshot(ImportShopifyRun $run, object $task): void
+    private function snapshot(ImportShopifyRun $run, object $task, int $batchSize = 250): void
     {
-        $batch = DB::table('import_shopify_tasks')->where('run_id', $run->id)->where('kind', $task->kind)->where('status', '!=', 'completed')->orderBy('id')->limit(50)->get();
+        $batch = DB::table('import_shopify_tasks')->where('run_id', $run->id)->where('kind', $task->kind)->where('status', '!=', 'completed')->orderBy('id')->limit(min(50, $batchSize))->get();
         $records = $this->source->snapshots($task->kind, $batch->pluck('owner_id')->all());
         DB::transaction(function () use ($run, $task, $batch, $records) {
             $entity = InitialImportQueries::SNAPSHOTS[$task->kind];
@@ -66,10 +66,10 @@ class InitialImportRunner
         });
     }
 
-    private function attachment(ImportShopifyRun $run, object $task): void
+    private function attachment(ImportShopifyRun $run, object $task, int $timeout = 120): void
     {
         try {
-            app(InitialImportAttachments::class)->archive($run, $task->owner_id);
+            app(InitialImportAttachments::class)->archive($run, $task->owner_id, $timeout);
             DB::table('import_shopify_tasks')->where('id', $task->id)->update(['status' => 'completed', 'processed_rows' => 1, 'updated_at' => now()]);
         } catch (RuntimeException $error) {
             DB::transaction(function () use ($run, $task, $error) {

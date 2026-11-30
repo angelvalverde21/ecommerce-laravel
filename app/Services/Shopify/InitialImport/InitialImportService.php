@@ -12,14 +12,14 @@ use Illuminate\Support\Str;
 
 class InitialImportService
 {
-    public function checks(Store $store): array
+    public function checks(Store $store, bool $withQueue = true): array
     {
         $tables = array_map(fn ($entity) => 'import_shopify_'.$entity, [...InitialImportQueries::ENTITIES, 'runs', 'tasks', 'order_updates']);
         return [
             ['label' => 'Tablas de primera importación', 'ready' => collect($tables)->every(fn ($table) => Schema::hasTable($table))],
             ['label' => 'Conexión Shopify configurada', 'ready' => filled(config('shopify.store')) && filled(config('shopify.initial_import_version')) && filled(config('shopify.token'))],
             ['label' => 'Conexión vinculada a esta tienda', 'ready' => config('shopify.initial_import_store_slug') === $store->slug],
-            ['label' => 'Procesamiento en segundo plano', 'ready' => Schema::hasTable('jobs') && config('queue.connections.import_shopify.driver') === 'database'],
+            ...($withQueue ? [['label' => 'Procesamiento en segundo plano', 'ready' => Schema::hasTable('jobs') && config('queue.connections.import_shopify.driver') === 'database']] : []),
         ];
     }
 
@@ -27,6 +27,7 @@ class InitialImportService
     {
         foreach ($this->checks($store) as $check) abort_unless($check['ready'], 422, $check['label'].' pendiente.');
         return Cache::lock('initial-shopify-store:'.$store->id, 10)->block(3, function () use ($store, $userId) {
+            abort_if(ImportShopifyRun::where('store_id', $store->id)->where('status', 'completed')->exists(), 409, 'La importación completa ya está realizada. Usa Traer nuevos para actualizar los pedidos.');
             abort_if(ImportShopifyRun::where('store_id', $store->id)->whereNotIn('status', ['completed', 'cancelled'])->exists(), 409, 'Ya existe una carga pendiente. Continúa o reanuda esa carga.');
             return DB::transaction(function () use ($store, $userId) {
                 $run = ImportShopifyRun::create(['id' => (string) Str::uuid(), 'store_id' => $store->id, 'requested_by' => $userId,
@@ -48,7 +49,7 @@ class InitialImportService
             DB::table('import_shopify_tasks')->where('run_id', $run->id)->where('status', 'blocked')->update(['status' => 'queued', 'updated_at' => now()]);
             $update = \App\Models\ImportShopifyOrderUpdate::where('run_id', $run->id)->where('status', 'failed')->latest('id')->first();
             $update?->update(['status' => $update->scan_completed_at ? 'importing' : 'queued', 'error_message' => null]);
-            RunInitialShopifyImport::dispatch($run->id);
+            if (!$update) RunInitialShopifyImport::dispatch($run->id);
             return $run;
         });
     }
