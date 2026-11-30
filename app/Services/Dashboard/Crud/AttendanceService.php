@@ -119,12 +119,15 @@ class AttendanceService
     {
         $employee->loadMissing('schedules');
         $records = $attendances->keyBy(fn ($attendance) => substr((string) $attendance->date, 0, 10));
-        if ($records->isEmpty() && (! $from || ! $to)) {
-            return [];
-        }
+        $today = CarbonImmutable::today('America/Lima');
         $dates = $records->keys()->sort()->values();
-        $start = CarbonImmutable::parse($from ?? $dates->first())->startOfDay();
-        $end = CarbonImmutable::parse($to ?? $dates->last())->startOfDay();
+        $defaultStart = $dates->first() ?? $today->startOfMonth()->toDateString();
+        if ($records->isEmpty() && $employee->date_entry) {
+            $defaultStart = max($defaultStart, substr((string) $employee->date_entry, 0, 10));
+        }
+        $start = CarbonImmutable::parse($from ?? $defaultStart)->startOfDay();
+        // A last punch is not the end of the period: later scheduled days still count.
+        $end = CarbonImmutable::parse($to ?? $today->toDateString())->startOfDay();
         if ($start->greaterThan($end)) {
             return [];
         }
@@ -134,6 +137,7 @@ class AttendanceService
             $key = $date->format('Y-m-d');
             $schedule = $schedules->get($date->dayOfWeekIso);
             $attendance = $records->get($key);
+            if (!$attendance && $key > $today->toDateString()) continue;
             if (! $attendance && (! $schedule || !$employee->status || $employee->payroll_uses_attendance === false)) {
                 continue;
             }

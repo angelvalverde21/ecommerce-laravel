@@ -409,6 +409,49 @@ class IndependentEmployeeTest extends TestCase
         $this->assertDatabaseCount('attendances', 1);
     }
 
+    public function test_last_workday_of_month_is_included_after_the_last_punch_for_onsite_and_remote_days(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-30 18:00', 'America/Lima'));
+        try {
+            $employee = Employee::findOrFail(3);
+            $employee->update(['type' => 'partime', 'salary' => 1200]);
+            $schedule = $employee->schedules()->create(['store_id' => 1, 'day_of_week' => 1, 'work_type' => 'onsite', 'start_time' => '09:00:00', 'end_time' => '13:00:00']);
+            foreach ([
+                '/api/v1/sorelle/dashboard/employees/3/attendances',
+                '/api/v1/sorelle/dashboard/employees/3',
+            ] as $url) {
+                $response = $this->getJson($url)->assertOk();
+                $rows = $response->json($url === '/api/v1/sorelle/dashboard/employees/3' ? 'data.attendances' : 'data');
+                $last = collect($rows)->firstWhere('date', '2026-11-30');
+                $this->assertNotNull($last); $this->assertTrue($last['missing']);
+                $this->assertEquals(-20, $last['salary_extra']);
+            }
+            $this->postJson('/api/v1/sorelle/dashboard/employees/3/attendances/search', ['start_date' => '2026-11-16', 'end_date' => '2026-11-30'])
+                ->assertOk()->assertJsonPath('data.0.date', '2026-11-30')->assertJsonPath('data.0.missing', true);
+            $summary = $this->getJson('/api/v1/sorelle/dashboard/employees/3/labor-summary')->assertOk()->json('data.periods.0.attendances');
+            $this->assertTrue(collect($summary)->firstWhere('date', '2026-11-30')['missing']);
+            $schedule->update(['work_type' => 'home_office']);
+            $this->getJson('/api/v1/sorelle/dashboard/employees/3/attendances')->assertOk()
+                ->assertJsonPath('data.0.date', '2026-11-30')->assertJsonPath('data.0.work_type', 'home_office')
+                ->assertJsonPath('data.0.missing', false)->assertJsonPath('data.0.paid_minutes', 240)->assertJsonPath('data.0.salary_extra', 0);
+            // The same day must appear even if this employee has never recorded a punch.
+            $employee->attendances()->delete();
+            $this->getJson('/api/v1/sorelle/dashboard/employees/3/attendances')->assertOk()
+                ->assertJsonPath('data.0.date', '2026-11-30')->assertJsonPath('data.0.paid_minutes', 240);
+        } finally { CarbonImmutable::setTestNow(); }
+    }
+
+    public function test_attendance_ranges_do_not_invent_future_absences(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-23 18:00', 'America/Lima'));
+        try {
+            Employee::findOrFail(3)->schedules()->create(['store_id' => 1, 'day_of_week' => 1, 'work_type' => 'onsite', 'start_time' => '09:00:00', 'end_time' => '18:00:00']);
+            $rows = $this->postJson('/api/v1/sorelle/dashboard/employees/3/attendances/search', ['start_date' => '2026-11-16', 'end_date' => '2026-11-30'])->assertOk()->json('data');
+            $this->assertNotNull(collect($rows)->firstWhere('date', '2026-11-23'));
+            $this->assertNull(collect($rows)->firstWhere('date', '2026-11-30'));
+        } finally { CarbonImmutable::setTestNow(); }
+    }
+
     public function test_employee_balance_uses_its_own_payments_instead_of_payments_recorded_by_its_user(): void
     {
         DB::table('payments')->insert([
